@@ -1,32 +1,16 @@
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QThread, Signal
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
-    QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
+    QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
     QLabel, QPushButton, QComboBox, QLineEdit,
     QListWidget, QListWidgetItem, QProgressBar,
     QFileDialog, QSplitter, QMessageBox, QGroupBox,
     QStatusBar,
 )
 
-from app.platforms import PSXPlatform, GenesisPlatform
-
-
-class Worker(QThread):
-    result = Signal(object)
-    error = Signal(str)
-    progress = Signal(int)
-
-    def __init__(self, function):
-        super().__init__()
-        self.function = function
-
-    def run(self):
-        try:
-            result = self.function(self.progress.emit)
-            self.result.emit(result)
-        except Exception as exc:
-            self.error.emit(f"{type(exc).__name__}: {exc}")
+from app.gui.tasks import TaskRunner
+from app.platforms import GenesisPlatform, PSXPlatform
 
 
 class MainWindow(QMainWindow):
@@ -41,7 +25,9 @@ class MainWindow(QMainWindow):
         self.games = []
         self.selected_game = None
         self.selected_file = None
-        self.worker = None
+        self.closing = False
+        self.tasks = TaskRunner(self)
+        self.tasks.idle.connect(self.tasks_idle)
         self.download_directory = self.default_download_directory()
 
         self.build_ui()
@@ -221,47 +207,43 @@ class MainWindow(QMainWindow):
         key = self.platform_combo.currentData()
         return PSXPlatform() if key == "PSX" else GenesisPlatform()
 
-    def run_worker(self, function, on_success):
-        if self.worker and self.worker.isRunning():
-            QMessageBox.information(
-                self, "Операция выполняется",
-                "Дождитесь завершения текущей операции."
-            )
-            return
-
-        self.worker = Worker(function)
-        self.worker.result.connect(on_success)
-        self.worker.error.connect(self.show_error)
-        self.worker.progress.connect(self.progress.setValue)
-        self.worker.finished.connect(self.worker_finished)
-        self.worker.start()
-
-    def worker_finished(self):
-        self.worker = None
-
     def load_catalog(self, *_):
-        self.platform = self.current_platform()
+        platform = self.current_platform()
+        self.platform = platform
         self.games = []
         self.games_list.clear()
-        self.files_list.clear()
-        self.selected_game = None
-        self.selected_file = None
-        self.download_button.setEnabled(False)
-        self.progress.setValue(0)
+        self.games_count.setText("Игры не загружены")
+        self.tasks.cancel("files")
+        self.clear_files("Выберите игру")
+        if not self.tasks.busy("download"):
+            self.progress.setValue(0)
 
-        self.refresh_button.setEnabled(False)
         self.statusBar().showMessage(
-            f"Получение каталога: {self.platform.name}..."
+            f"Получение каталога: {platform.name}..."
+        )
+        self.tasks.start(
+            "catalog",
+            lambda task: platform.get_games(task.check_cancel),
+            self.catalog_loaded,
+            self.show_error,
         )
 
-        self.run_worker(
-            lambda progress: self.platform.get_games(),
-            self.catalog_loaded,
+    def clear_files(self, title):
+        self.selected_game = None
+        self.selected_file = None
+        self.files_list.clear()
+        self.game_label.setText(title)
+        self.file_info.setText("Выберите файл для загрузки")
+        self.update_download_button()
+
+    def update_download_button(self):
+        self.download_button.setEnabled(
+            self.selected_file is not None
+            and not self.tasks.busy("download")
         )
 
     def catalog_loaded(self, games):
         self.games = games
-        self.refresh_button.setEnabled(True)
         self.filter_games()
         self.games_count.setText(f"Найдено игр: {len(games)}")
         self.statusBar().showMessage(
@@ -270,6 +252,8 @@ class MainWindow(QMainWindow):
 
     def filter_games(self, *_):
         query = self.search_edit.text().casefold()
+        # Перестроение списка не должно само запрашивать файлы.
+        self.games_list.blockSignals(True)
         self.games_list.clear()
 
         for game in self.games:
@@ -280,28 +264,31 @@ class MainWindow(QMainWindow):
             item.setData(Qt.ItemDataRole.UserRole, game)
             self.games_list.addItem(item)
 
+        self.games_list.blockSignals(False)
+
     def select_game(self, current, previous=None):
         if current is None:
             return
 
         game = current.data(Qt.ItemDataRole.UserRole)
+        self.clear_files(game["name"])
         self.selected_game = game
-        self.selected_file = None
-        self.files_list.clear()
-        self.download_button.setEnabled(False)
-
-        self.game_label.setText(game["name"])
         self.file_info.setText("Получение списка файлов...")
         self.statusBar().showMessage(
             f"Получение файлов: {game['name']}..."
         )
 
         platform = self.platform
-
-        self.run_worker(
-            lambda progress: platform.get_files(game),
+        self.tasks.start(
+            "files",
+            lambda task: platform.get_files(game),
             self.files_loaded,
+            self.files_failed,
         )
+
+    def files_failed(self, message):
+        self.file_info.setText("Не удалось получить список файлов")
+        self.show_error(message)
 
     def files_loaded(self, files):
         self.files_list.clear()
@@ -328,11 +315,11 @@ class MainWindow(QMainWindow):
     def select_file(self, current, previous=None):
         if current is None:
             self.selected_file = None
-            self.download_button.setEnabled(False)
+            self.update_download_button()
             return
 
         self.selected_file = current.data(Qt.ItemDataRole.UserRole)
-        self.download_button.setEnabled(True)
+        self.update_download_button()
         self.file_info.setText(
             f"Файл: {self.selected_file['name']}\n"
             f"Формат: {self.selected_file['format']}\n"
@@ -353,29 +340,30 @@ class MainWindow(QMainWindow):
         if not self.selected_file or not self.platform:
             return
 
+        if self.tasks.busy("download"):
+            return
+
         file_info = self.selected_file
         directory = self.download_directory / self.platform.key
         platform = self.platform
 
-        self.download_button.setEnabled(False)
-        self.refresh_button.setEnabled(False)
         self.progress.setValue(0)
         self.statusBar().showMessage(
             f"Загрузка: {file_info['name']}"
         )
-
-        self.run_worker(
-            lambda progress: platform.download_file(
-                file_info, directory, progress
+        self.tasks.start(
+            "download",
+            lambda task: platform.download_file(
+                file_info, directory, task.progress.emit, task.check_cancel
             ),
             self.download_finished,
+            self.download_failed,
+            self.progress.setValue,
         )
+        self.update_download_button()
 
     def download_finished(self, path):
-        self.download_button.setEnabled(
-            self.selected_file is not None
-        )
-        self.refresh_button.setEnabled(True)
+        self.update_download_button()
         self.progress.setValue(100)
         self.statusBar().showMessage(
             f"Загрузка завершена: {path}"
@@ -386,10 +374,26 @@ class MainWindow(QMainWindow):
             f"Файл сохранён:\n{path}"
         )
 
+    def download_failed(self, message):
+        self.update_download_button()
+        self.progress.setValue(0)
+        self.show_error(message)
+
     def show_error(self, message):
-        self.refresh_button.setEnabled(True)
-        self.download_button.setEnabled(
-            self.selected_file is not None
-        )
         self.statusBar().showMessage("Ошибка операции")
         QMessageBox.critical(self, "Ошибка", message)
+
+    def closeEvent(self, event):
+        if not self.tasks.busy():
+            event.accept()
+            return
+
+        # Потоки нельзя уничтожать на ходу: прячем окно и ждём их выхода.
+        self.closing = True
+        self.tasks.cancel_all()
+        self.hide()
+        event.ignore()
+
+    def tasks_idle(self):
+        if self.closing:
+            QApplication.quit()

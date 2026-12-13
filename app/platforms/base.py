@@ -14,10 +14,14 @@ class BasePlatform:
     def get_files(self, game):
         raise NotImplementedError
 
-    def download_file(self, file_info, directory, progress=None):
+    def download_file(
+        self, file_info, directory, progress=None,
+        check_cancel=lambda: None,
+    ):
         return self.http.download(
             file_info["url"],
             directory,
             progress=progress,
             referer=file_info.get("referer"),
+            check_cancel=check_cancel,
         )

@@ -45,7 +45,10 @@ class HttpClient:
         response.raise_for_status()
         return response.text
 
-    def download(self, url, directory, progress=None, referer=None):
+    def download(
+        self, url, directory, progress=None, referer=None,
+        check_cancel=lambda: None,
+    ):
         directory = Path(directory).expanduser()
         directory.mkdir(parents=True, exist_ok=True)
 
@@ -101,6 +104,7 @@ class HttpClient:
             try:
                 with destination.open("wb") as file:
                     for chunk in chain((first,), chunks):
+                        check_cancel()
                         if not chunk:
                             continue
 
