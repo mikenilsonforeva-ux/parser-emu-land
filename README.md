@@ -28,6 +28,15 @@ pip install -r requirements.txt
 - app/gui/ — graphical interface
 - app/platforms/ — platform parsers
 
+## Manual mode (default)
+The app does not contact the site. Open a catalog page in your browser, save
+it with Ctrl+S ("HTML only"), then import it. Repeat for every catalog page.
+Download games in the browser and use the app to sort them into platform
+folders. The catalog is kept in
+`~/.local/share/emuland-downloader/catalog.db`.
+
+The old network mode is available with `./run.sh --online`.
+
 ## Tests
 ```bash
 pip install -r requirements-dev.txt

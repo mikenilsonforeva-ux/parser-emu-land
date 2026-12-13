@@ -15,7 +15,7 @@ class GenesisPlatform(BasePlatform):
 
     root_url = BASE_URL + "/consoles/genesis/roms"
 
-    def _parse_games(self, html):
+    def parse_games(self, html):
         soup = BeautifulSoup(html, "html.parser")
         games = []
 
@@ -86,7 +86,7 @@ class GenesisPlatform(BasePlatform):
                     page_html = self.http.get_text(page_url)
                     time.sleep(0.15)
 
-                for game in self._parse_games(page_html):
+                for game in self.parse_games(page_html):
                     all_games[game["id"]] = game
 
         if not all_games:

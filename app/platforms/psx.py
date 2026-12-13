@@ -1,4 +1,5 @@
 import re
+from urllib.parse import urljoin
 
 from bs4 import BeautifulSoup
 
@@ -14,7 +15,16 @@ class PSXPlatform(BasePlatform):
     catalog_url = BASE_URL + "/consoles/psx/iso"
 
     def get_games(self, check_cancel=lambda: None):
-        html = self.http.get_text(self.catalog_url)
+        games = self.parse_games(self.http.get_text(self.catalog_url))
+        if not games:
+            raise UnexpectedContentError(
+                "На странице каталога PSX не найдено ни одной игры. "
+                "Возможно, изменилась разметка сайта."
+            )
+
+        return games
+
+    def parse_games(self, html):
         soup = BeautifulSoup(html, "html.parser")
 
         games = []
@@ -46,17 +56,14 @@ class PSXPlatform(BasePlatform):
             if not game_id:
                 continue
 
+            link = card.select_one("a.btn-more[href], h4 a[href]")
+
             games.append({
                 "id": game_id,
                 "name": name,
+                "url": urljoin(BASE_URL, link["href"]) if link else "",
                 "platform": self.key,
             })
-
-        if not games:
-            raise UnexpectedContentError(
-                "На странице каталога PSX не найдено ни одной игры. "
-                "Возможно, изменилась разметка сайта."
-            )
 
         return games
 
