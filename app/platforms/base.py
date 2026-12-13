@@ -8,7 +8,7 @@ class BasePlatform:
     def __init__(self):
         self.http = HttpClient()
 
-    def get_games(self):
+    def get_games(self, check_cancel=lambda: None):
         raise NotImplementedError
 
     def get_files(self, game):

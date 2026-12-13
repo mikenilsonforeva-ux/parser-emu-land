@@ -1,12 +1,26 @@
 import re
-import time
+from itertools import chain
 from pathlib import Path
-from urllib.parse import urlparse, unquote
+from urllib.parse import unquote, urlparse
 
 import requests
 
+from app.core.errors import AccessBlockedError, UnexpectedContentError
 
 BASE_URL = "https://www.emu-land.net"
+
+
+ANUBIS_MARKERS = (b"/.within.website/x/cmd/anubis", b"anubis_challenge")
+
+
+def check_blocked(content):
+    if any(marker in content for marker in ANUBIS_MARKERS):
+        raise AccessBlockedError()
+
+
+def looks_like_html(head):
+    head = head.removeprefix(b"\xef\xbb\xbf").lstrip().lower()
+    return head.startswith((b"<!doctype html", b"<html"))
 
 
 class HttpClient:
@@ -27,6 +41,7 @@ class HttpClient:
         response = self.session.get(
             url, headers=headers, timeout=30
         )
+        check_blocked(response.content)
         response.raise_for_status()
         return response.text
 
@@ -41,7 +56,24 @@ class HttpClient:
         with self.session.get(
             url, headers=headers, stream=True, timeout=(20, 90)
         ) as response:
-            response.raise_for_status()
+            chunks = response.iter_content(128 * 1024)
+            is_html = "text/html" in response.headers.get(
+                "Content-Type", ""
+            ).lower()
+
+            if not response.ok:
+                check_blocked(next(chunks, b""))
+                response.raise_for_status()
+
+            first = next(chunks, b"")
+            if is_html or looks_like_html(first):
+                check_blocked(first)
+                raise UnexpectedContentError(
+                    "Вместо файла сервер прислал HTML-страницу. "
+                    "Ничего не сохранено."
+                )
+            if not first:
+                raise UnexpectedContentError("Сервер прислал пустой файл.")
 
             filename = unquote(
                 Path(urlparse(response.url).path).name
@@ -68,7 +100,7 @@ class HttpClient:
 
             try:
                 with destination.open("wb") as file:
-                    for chunk in response.iter_content(128 * 1024):
+                    for chunk in chain((first,), chunks):
                         if not chunk:
                             continue
 
@@ -81,7 +113,7 @@ class HttpClient:
                 if progress:
                     progress(100)
 
-            except Exception:
+            except BaseException:
                 destination.unlink(missing_ok=True)
                 raise
 

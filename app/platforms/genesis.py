@@ -4,6 +4,7 @@ from urllib.parse import urljoin
 
 from bs4 import BeautifulSoup
 
+from app.core.errors import UnexpectedContentError
 from app.core.http_client import BASE_URL
 from app.platforms.base import BasePlatform
 
@@ -42,7 +43,7 @@ class GenesisPlatform(BasePlatform):
 
         return games
 
-    def get_games(self):
+    def get_games(self, check_cancel=lambda: None):
         root_html = self.http.get_text(self.root_url)
         root = BeautifulSoup(root_html, "html.parser")
 
@@ -60,6 +61,7 @@ class GenesisPlatform(BasePlatform):
         all_games = {}
 
         for letter in letters:
+            check_cancel()
             first_url = f"{self.root_url}/{letter}/1"
             html = self.http.get_text(first_url)
 
@@ -76,6 +78,7 @@ class GenesisPlatform(BasePlatform):
                     pages.add(int(match.group(1)))
 
             for page in sorted(pages):
+                check_cancel()
                 if page == 1:
                     page_html = html
                 else:
@@ -85,6 +88,12 @@ class GenesisPlatform(BasePlatform):
 
                 for game in self._parse_games(page_html):
                     all_games[game["id"]] = game
+
+        if not all_games:
+            raise UnexpectedContentError(
+                "В каталоге Genesis не найдено ни одной игры. "
+                "Возможно, изменилась разметка сайта."
+            )
 
         return sorted(
             all_games.values(),
